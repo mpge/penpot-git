@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -49,12 +50,31 @@ func New(baseURL, token string) (*Client, error) {
 	if token == "" {
 		return nil, errors.New("a Penpot access token is required")
 	}
+	if u.Scheme == "http" && !localName(u.Hostname()) {
+		return nil, fmt.Errorf("%s would send the access token unencrypted; use https", baseURL)
+	}
 	return &Client{
 		base:      u,
 		token:     token,
-		http:      &http.Client{Timeout: 15 * time.Minute},
+		http:      &http.Client{Timeout: 15 * time.Minute, CheckRedirect: refuseRedirect},
 		MaxExport: DefaultMaxExport,
 	}, nil
+}
+
+// localName reports whether a host can only be on this machine or a container
+// network, where plain http is usual.
+func localName(host string) bool {
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback()
+	}
+	return !strings.Contains(host, ".") || strings.HasSuffix(host, ".localhost")
+}
+
+func refuseRedirect(req *http.Request, _ []*http.Request) error {
+	if req.Response != nil && req.Response.StatusCode == http.StatusTemporaryRedirect && req.Method == http.MethodGet {
+		return http.ErrUseLastResponse
+	}
+	return fmt.Errorf("refused to follow a redirect to %q; set PENPOT_URL to the final address", req.URL.Scheme+"://"+req.URL.Host)
 }
 
 func (c *Client) endpoint(path string) string {
@@ -68,7 +88,6 @@ func (c *Client) do(ctx context.Context, method, target string, body io.Reader, 
 	if err != nil {
 		return nil, err
 	}
-	// Go drops this header if a response redirects to another host.
 	req.Header.Set("Authorization", "Token "+c.token)
 	req.Header.Set("Accept", accept)
 	req.Header.Set("User-Agent", "penpot-git")
@@ -98,8 +117,7 @@ func statusError(what string, res *http.Response) error {
 	if res.StatusCode == http.StatusUnauthorized {
 		return fmt.Errorf("%s: Penpot rejected the access token", what)
 	}
-	body, _ := io.ReadAll(io.LimitReader(res.Body, 300))
-	return fmt.Errorf("%s: Penpot answered %s: %s", what, res.Status, strings.TrimSpace(string(body)))
+	return fmt.Errorf("%s: Penpot answered %d", what, res.StatusCode)
 }
 
 type record map[string]any
@@ -123,7 +141,7 @@ func (c *Client) list(ctx context.Context, command string, params any) ([]record
 	}
 	defer res.Body.Close()
 	var out []record
-	if err := json.NewDecoder(io.LimitReader(res.Body, 64<<20)).Decode(&out); err != nil {
+	if err := json.NewDecoder(io.LimitReader(res.Body, 16<<20)).Decode(&out); err != nil {
 		return nil, fmt.Errorf("%s: unexpected response: %w", command, err)
 	}
 	return out, nil
@@ -196,6 +214,11 @@ func (c *Client) download(ctx context.Context, target string, dst io.Writer) err
 	if err != nil {
 		return err
 	}
+	if res.StatusCode == http.StatusTemporaryRedirect {
+		if res, err = c.followStorage(ctx, res); err != nil {
+			return err
+		}
+	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
 		return statusError("download", res)
@@ -211,6 +234,29 @@ func (c *Client) download(ctx context.Context, target string, dst io.Writer) err
 		return errors.New("download: export is empty")
 	}
 	return nil
+}
+
+// followStorage fetches a file Penpot keeps in S3. The address is already
+// signed, so the access token stays behind.
+func (c *Client) followStorage(ctx context.Context, res *http.Response) (*http.Response, error) {
+	defer res.Body.Close()
+	target, err := res.Location()
+	if err != nil {
+		return nil, errors.New("download: unexpected redirect")
+	}
+	if target.Scheme != "https" && !(target.Scheme == "http" && localName(target.Hostname())) {
+		return nil, errors.New("download: refused an unencrypted redirect")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	out, err := c.http.Do(req)
+	if err == nil && out.StatusCode != http.StatusOK {
+		out.Body.Close()
+		return nil, fmt.Errorf("download: storage answered %d", out.StatusCode)
+	}
+	return out, err
 }
 
 // readExportEvents follows the server-sent events of an export until it ends.

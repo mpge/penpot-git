@@ -14,8 +14,8 @@ import (
 	"io"
 	"log/slog"
 	"mime"
-	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -57,9 +57,12 @@ type Options struct {
 	PublicURL string // Address of this service, on a different origin than Penpot.
 	PenpotURL string
 	Password  string
-	// TrustProxy reads the client address from X-Forwarded-For. Enable it only
-	// behind a proxy that sets that header.
-	TrustProxy bool
+	// TrustedProxies may name the client in X-Forwarded-For.
+	TrustedProxies []netip.Prefix
+	// MaxRun stops a run that takes longer. Zero means two hours.
+	MaxRun time.Duration
+	// MinInterval is the shortest time between runs started from the panel.
+	MinInterval time.Duration
 
 	Schedule Schedule
 	Run      func(ctx context.Context, message string) (string, error)
@@ -77,6 +80,9 @@ type Server struct {
 
 	mu      sync.Mutex
 	running bool
+	started time.Time
+	manual  time.Time
+	warned  bool
 	last    *outcome
 	next    time.Time
 	links   map[string]link
@@ -100,16 +106,20 @@ func New(o Options) (*Server, error) {
 	if len(o.Password) < MinPassword {
 		return nil, fmt.Errorf("the panel password needs at least %d characters", MinPassword)
 	}
-	penpot, err := originOf(o.PenpotURL)
+	penpot, host, err := originOf(o.PenpotURL)
 	if err != nil {
-		return nil, fmt.Errorf("Penpot URL: %w", err)
+		return nil, fmt.Errorf("invalid Penpot URL: %w", err)
 	}
-	public, err := originOf(o.PublicURL)
+	_, panelHost, err := originOf(o.PublicURL)
 	if err != nil {
-		return nil, fmt.Errorf("panel URL: %w", err)
+		return nil, fmt.Errorf("invalid panel URL: %w", err)
 	}
-	if penpot == public {
-		return nil, errors.New("the panel must not share Penpot's address, because the plugin could then reach your Penpot session; use a subdomain")
+	// Cookies ignore the port, so a different port is not enough.
+	if host == panelHost {
+		return nil, errors.New("the panel must not share Penpot's host name, because the plugin could then reach your Penpot session; use a subdomain")
+	}
+	if o.MaxRun == 0 {
+		o.MaxRun = 2 * time.Hour
 	}
 	s := &Server{
 		opts:    o,
@@ -124,12 +134,41 @@ func New(o Options) (*Server, error) {
 	return s, nil
 }
 
-func originOf(raw string) (string, error) {
+// originOf returns an address's origin and host name. Plain http is accepted
+// only for this machine and names without a dot, such as containers.
+func originOf(raw string) (origin, host string, err error) {
 	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
-		return "", fmt.Errorf("%q is not an http or https address", raw)
+	if err != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") {
+		return "", "", fmt.Errorf("%q is not an http or https address", raw)
 	}
-	return strings.ToLower(u.Scheme + "://" + u.Host), nil
+	host = strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	ip, err := netip.ParseAddr(host)
+	local := err == nil && ip.IsLoopback() || err != nil && !strings.Contains(host, ".")
+	if u.Scheme == "http" && !local {
+		return "", "", fmt.Errorf("%q must use https", raw)
+	}
+	return strings.ToLower(u.Scheme + "://" + u.Host), host, nil
+}
+
+// ParseProxies reads a comma-separated list of addresses and networks.
+func ParseProxies(list string) ([]netip.Prefix, error) {
+	var out []netip.Prefix
+	for _, item := range strings.Split(list, ",") {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		p, err := netip.ParsePrefix(item)
+		if err != nil {
+			a, err := netip.ParseAddr(item)
+			if err != nil {
+				return nil, fmt.Errorf("%q is not an address or network", item)
+			}
+			p = netip.PrefixFrom(a, a.BitLen())
+		}
+		out = append(out, p.Masked())
+	}
+	return out, nil
 }
 
 func (s *Server) routes() {
@@ -191,14 +230,21 @@ func (s *Server) asset(name string) http.HandlerFunc {
 
 func (s *Server) protected(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		http.NewResponseController(w).SetWriteDeadline(time.Now().Add(30 * time.Second))
+		// Only a real attempt counts. Other sites can make a browser send
+		// requests here, but not with this header.
+		password, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !ok {
+			fail(w, http.StatusUnauthorized, "Enter the panel password.")
+			return
+		}
 		client := s.client(r)
 		if !s.limiter.allow(client) {
 			fail(w, http.StatusTooManyRequests, "Too many attempts. Wait 15 minutes.")
 			return
 		}
-		password, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		digest := sha256.Sum256([]byte(password))
-		if !ok || subtle.ConstantTimeCompare(digest[:], s.digest[:]) != 1 {
+		if subtle.ConstantTimeCompare(digest[:], s.digest[:]) != 1 {
 			s.limiter.fail(client)
 			fail(w, http.StatusUnauthorized, "Wrong password.")
 			return
@@ -208,19 +254,49 @@ func (s *Server) protected(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// client returns what attempts are counted by: an IPv4 address, or an IPv6
+// network, since one person usually has a whole network.
 func (s *Server) client(r *http.Request) string {
-	if s.opts.TrustProxy {
-		// The last value is the one the proxy added; earlier ones can be forged.
-		values := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
-		if ip := net.ParseIP(strings.TrimSpace(values[len(values)-1])); ip != nil {
-			return ip.String()
-		}
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	peer, err := netip.ParseAddrPort(r.RemoteAddr)
 	if err != nil {
 		return r.RemoteAddr
 	}
-	return host
+	ip := peer.Addr().Unmap().WithZone("")
+	if forwarded := r.Header.Values("X-Forwarded-For"); len(forwarded) > 0 {
+		if s.trusted(ip) {
+			// The last value is the one the proxy added; earlier ones can be forged.
+			values := strings.Split(strings.Join(forwarded, ","), ",")
+			if a, err := netip.ParseAddr(strings.TrimSpace(values[len(values)-1])); err == nil {
+				ip = a.Unmap().WithZone("")
+			}
+		} else {
+			s.warnProxy(ip)
+		}
+	}
+	if ip.Is6() {
+		if p, err := ip.Prefix(64); err == nil {
+			return p.String()
+		}
+	}
+	return ip.String()
+}
+
+func (s *Server) trusted(ip netip.Addr) bool {
+	for _, p := range s.opts.TrustedProxies {
+		if p.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) warnProxy(ip netip.Addr) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.warned {
+		s.warned = true
+		slog.Warn("a proxy is not trusted, so everyone behind it shares one attempt limit; add it to TRUSTED_PROXIES", "proxy", ip)
+	}
 }
 
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
@@ -234,7 +310,6 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		items = []Item{}
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	body := map[string]any{
 		"name": s.opts.Name, "action": s.opts.Action, "message": s.opts.Message,
 		"historyName": s.opts.HistoryName, "running": s.running, "last": s.last, "items": items,
@@ -242,6 +317,10 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	if !s.next.IsZero() {
 		body["next"] = s.next
 	}
+	if s.running {
+		body["started"] = s.started
+	}
+	s.mu.Unlock() // Before writing, which a slow client can hold up.
 	writeJSON(w, http.StatusOK, body)
 }
 
@@ -253,29 +332,50 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "The request could not be read.")
 		return
 	}
-	if !s.begin() {
+	switch s.begin(true) {
+	case errBusy:
 		fail(w, http.StatusConflict, "Already running.")
+		return
+	case errTooSoon:
+		fail(w, http.StatusTooManyRequests, "The last one was started a moment ago. Try again later.")
 		return
 	}
 	go s.execute(in.Message)
 	writeJSON(w, http.StatusAccepted, map[string]bool{"started": true})
 }
 
-func (s *Server) begin() bool {
+var (
+	errBusy    = errors.New("already running")
+	errTooSoon = errors.New("too soon")
+)
+
+func (s *Server) begin(manual bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	now := time.Now()
 	if s.running || s.base.Err() != nil {
-		return false
+		return errBusy
 	}
-	s.running = true
+	if manual {
+		if now.Sub(s.manual) < s.opts.MinInterval {
+			return errTooSoon
+		}
+		s.manual = now
+	}
+	s.running, s.started = true, now
 	s.wait.Add(1)
-	return true
+	return nil
 }
 
 func (s *Server) execute(message string) {
 	defer s.wait.Done()
 	started := time.Now()
-	summary, err := s.opts.Run(s.base, message)
+	ctx, cancel := context.WithTimeout(s.base, s.opts.MaxRun)
+	defer cancel()
+	summary, err := s.opts.Run(ctx, message)
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		err = fmt.Errorf("stopped after %s: %w", s.opts.MaxRun, err)
+	}
 	result := &outcome{OK: err == nil, Summary: summary, Time: time.Now().UTC()}
 	if err != nil {
 		result.Summary = err.Error()
@@ -309,7 +409,7 @@ func (s *Server) RunSchedule(ctx context.Context) {
 			timer.Stop()
 			return
 		case <-timer.C:
-			if s.begin() {
+			if s.begin(false) == nil {
 				s.execute("")
 			} else {
 				slog.Warn("skipped a scheduled run because one is still going")
@@ -338,6 +438,11 @@ func (s *Server) createLink(w http.ResponseWriter, r *http.Request) {
 		if now.After(l.expires) {
 			delete(s.links, t)
 		}
+	}
+	if len(s.links) >= 100 {
+		s.mu.Unlock()
+		fail(w, http.StatusTooManyRequests, "Too many links. Wait two minutes.")
+		return
 	}
 	s.links[token] = link{id: in.ID, expires: now.Add(2 * time.Minute)}
 	s.mu.Unlock()
@@ -383,6 +488,7 @@ type limiter struct {
 	mu     sync.Mutex
 	max    int
 	window time.Duration
+	swept  time.Time
 	seen   map[string]attempts
 }
 
@@ -410,14 +516,18 @@ func (l *limiter) fail(client string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := time.Now()
-	if len(l.seen) > 10_000 {
+	if len(l.seen) >= 10_000 && now.Sub(l.swept) > time.Minute {
+		l.swept = now
 		for c, a := range l.seen {
 			if now.After(a.until) {
 				delete(l.seen, c)
 			}
 		}
 	}
-	a := l.seen[client]
+	a, known := l.seen[client]
+	if !known && len(l.seen) >= 10_000 {
+		return // Full: guessing a 16-character password this way still takes forever.
+	}
 	a.count++
 	a.until = now.Add(l.window)
 	l.seen[client] = a

@@ -16,7 +16,7 @@ Settings are environment variables. Secrets are read from files named by the `_F
 | `GIT_AUTHOR_EMAIL`     |             | `penpot-git@localhost` | Commit email                                                 |
 | `PANEL_URL`            | For `serve` |                      | HTTPS address of the panel, on a different host than Penpot    |
 | `PANEL_PASSWORD_FILE`  | For `serve` |                      | Panel password, at least 16 characters                         |
-| `TRUST_PROXY`          |             | `false`              | Read the client address from `X-Forwarded-For`                 |
+| `TRUSTED_PROXIES`      |             |                      | Addresses or networks whose `X-Forwarded-For` is believed, such as `172.18.0.1` |
 | `SCHEDULE`             |             | `03:00`              | A daily time, an interval such as `6h`, or `off`               |
 | `TZ`                   |             | UTC                  | Time zone for the daily time                                   |
 | `LISTEN`               |             | `:8090`              | Address to listen on                                           |
@@ -27,7 +27,9 @@ Settings are environment variables. Secrets are read from files named by the `_F
 
 Every file in every project the token's owner can edit. Files you can only view are skipped, because Penpot's list leaves them out. Each export includes the shared libraries the file uses.
 
-Files deleted in Penpot are removed from the next commit and stay in the Git history. If any export fails, nothing is committed.
+Files deleted in Penpot are removed from the next commit and stay in the Git history. A design that cannot be exported keeps its last version, the others are saved, and the run reports an error. If none can be exported, nothing is committed.
+
+One process at a time can use a data folder. A design may be up to 2 GB unpacked and a run up to 20 GB.
 
 ## Repository layout
 

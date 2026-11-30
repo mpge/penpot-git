@@ -83,6 +83,9 @@ function render(status) {
     } else {
         state.append(element('p', status.running ? 'Running.' : 'No runs since the service started.'));
     }
+    if (status.started) {
+        state.append(element('p', `Started: ${dates.format(new Date(status.started))}`, 'quiet'));
+    }
     if (status.next) {
         state.append(element('p', `Next run: ${dates.format(new Date(status.next))}`, 'quiet'));
     }

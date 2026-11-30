@@ -129,12 +129,58 @@ func TestExportFailures(t *testing.T) {
 }
 
 func TestNewRejectsBadInput(t *testing.T) {
-	for _, u := range []string{"", "penpot.example", "ftp://x", "file:///etc"} {
+	for _, u := range []string{"", "penpot.example", "ftp://x", "file:///etc", "http://penpot.example.com", "http://192.0.2.1"} {
 		if _, err := New(u, "t"); err == nil {
 			t.Errorf("accepted %q", u)
 		}
 	}
 	if _, err := New("https://x", ""); err == nil {
 		t.Error("accepted an empty token")
+	}
+}
+
+func TestTokenIsNotSentToOtherAddresses(t *testing.T) {
+	var got []string
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.Header.Get("Authorization"))
+		io.WriteString(w, "PK-data")
+	}))
+	defer other.Close()
+	for _, code := range []int{301, 302, 303, 307, 308} {
+		s := httptest.NewServer(http.RedirectHandler(other.URL, code))
+		c, _ := New(s.URL, "secret")
+		if _, err := c.Files(context.Background()); err == nil {
+			t.Errorf("%d: the API followed a redirect", code)
+		}
+		s.Close()
+	}
+	if len(got) != 0 {
+		t.Errorf("the other server was contacted: %q", got)
+	}
+}
+
+func TestStorageRedirectDropsTheToken(t *testing.T) {
+	var auth []string
+	storage := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth = append(auth, r.Header.Get("Authorization"))
+		io.WriteString(w, "PK-data")
+	}))
+	defer storage.Close()
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			io.WriteString(w, "event: end\ndata: \"https://x/assets/by-id/"+assetID+"\"\n\n")
+			return
+		}
+		http.Redirect(w, r, storage.URL, http.StatusTemporaryRedirect)
+	}))
+	defer s.Close()
+	c, _ := New(s.URL, "secret")
+	f, _ := os.Create(filepath.Join(t.TempDir(), "x"))
+	defer f.Close()
+	if err := c.Export(context.Background(), fileID, f); err != nil {
+		t.Fatal(err)
+	}
+	if len(auth) != 1 || auth[0] != "" {
+		t.Errorf("storage saw %q", auth)
 	}
 }

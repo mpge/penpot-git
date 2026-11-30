@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/mpge/penpot-git/config"
 	"github.com/mpge/penpot-git/gitsync"
@@ -53,6 +54,8 @@ func run(ctx context.Context, args []string) error {
 		if len(args) == 2 {
 			message = args[1]
 		}
+		ctx, cancel := context.WithTimeout(ctx, 2*time.Hour)
+		defer cancel()
 		res, err := syncer.Sync(ctx, message)
 		if err != nil {
 			return err
@@ -107,21 +110,22 @@ func serve(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	proxy, err := config.Bool("TRUST_PROXY")
+	proxies, err := panel.ParseProxies(config.Get("TRUSTED_PROXIES", ""))
 	if err != nil {
 		return err
 	}
 	server, err := panel.New(panel.Options{
-		Name:        "Penpot Git",
-		Description: "Commit your Penpot designs to Git.",
-		Action:      "Commit now",
-		Message:     true,
-		HistoryName: "Commits",
-		PublicURL:   public,
-		PenpotURL:   base,
-		Password:    password,
-		TrustProxy:  proxy,
-		Schedule:    schedule,
+		Name:           "Penpot Git",
+		Description:    "Commit your Penpot designs to Git.",
+		Action:         "Commit now",
+		Message:        true,
+		HistoryName:    "Commits",
+		PublicURL:      public,
+		PenpotURL:      base,
+		Password:       password,
+		TrustedProxies: proxies,
+		MinInterval:    30 * time.Second,
+		Schedule:       schedule,
 		Run: func(ctx context.Context, message string) (string, error) {
 			res, err := syncer.Sync(ctx, message)
 			if err != nil {

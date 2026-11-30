@@ -17,6 +17,8 @@ To sync once without Docker, set the same variables and run `penpot-git sync "Wh
 
 Serve port 8090 over HTTPS on its own subdomain, then add `https://your-subdomain/manifest.json` in Penpot's plugin manager. The panel asks for the panel password each time it opens.
 
+Set `TRUSTED_PROXIES` in `compose.yaml` to the address your proxy connects from. If it is missing, the log names it the first time someone signs in.
+
 [Security](security.md) explains why it needs a subdomain.
 
 ## Without the panel

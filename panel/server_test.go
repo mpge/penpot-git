@@ -84,6 +84,19 @@ func TestLocksOutGuessing(t *testing.T) {
 	}
 }
 
+func TestRequestsWithoutThePasswordHeaderDoNotLockAnyoneOut(t *testing.T) {
+	s := server(t, nil)
+	for range 50 {
+		if w := call(s, "GET", "/api/status", "", ""); w.Code != http.StatusUnauthorized {
+			t.Fatalf("got %d", w.Code)
+		}
+	}
+	if w := call(s, "GET", "/api/status", password, ""); w.Code != http.StatusOK {
+		t.Errorf("the admin was locked out: %d", w.Code)
+	}
+}
+
+// httptest requests come from 192.0.2.1.
 func TestForwardedHeader(t *testing.T) {
 	forged := server(t, nil)
 	for range 10 {
@@ -92,7 +105,14 @@ func TestForwardedHeader(t *testing.T) {
 	if w := call(forged, "GET", "/api/status", password, "", "X-Forwarded-For", "198.51.100.2"); w.Code != http.StatusTooManyRequests {
 		t.Errorf("an untrusted header avoided the limit: %d", w.Code)
 	}
-	trusted := server(t, func(o *Options) { o.TrustProxy = true })
+	other := server(t, func(o *Options) { o.TrustedProxies, _ = ParseProxies("10.0.0.0/8") })
+	for range 10 {
+		call(other, "GET", "/api/status", "wrong", "", "X-Forwarded-For", "198.51.100.1")
+	}
+	if w := call(other, "GET", "/api/status", password, "", "X-Forwarded-For", "198.51.100.2"); w.Code != http.StatusTooManyRequests {
+		t.Errorf("a peer outside the trusted networks was believed: %d", w.Code)
+	}
+	trusted := server(t, func(o *Options) { o.TrustedProxies, _ = ParseProxies("10.0.0.0/8, 192.0.2.1") })
 	for i := range 10 {
 		call(trusted, "GET", "/api/status", "wrong", "", "X-Forwarded-For", "203.0.113."+string(rune('0'+i))+", 198.51.100.1")
 	}
@@ -101,6 +121,66 @@ func TestForwardedHeader(t *testing.T) {
 	}
 	if w := call(trusted, "GET", "/api/status", password, "", "X-Forwarded-For", "198.51.100.2"); w.Code != http.StatusOK {
 		t.Errorf("another client was blocked: %d", w.Code)
+	}
+	for i := range 10 {
+		call(trusted, "GET", "/api/status", "wrong", "", "X-Forwarded-For", "2001:db8::"+string(rune('0'+i)))
+	}
+	if w := call(trusted, "GET", "/api/status", password, "", "X-Forwarded-For", "2001:db8::ffff"); w.Code != http.StatusTooManyRequests {
+		t.Errorf("changing IPv6 address avoided the limit: %d", w.Code)
+	}
+}
+
+// stuck never finishes writing a response.
+type stuck struct {
+	http.ResponseWriter
+	in, out chan struct{}
+}
+
+func (s stuck) Write(p []byte) (int, error) { close(s.in); <-s.out; return len(p), nil }
+
+func TestASlowClientDoesNotBlockRuns(t *testing.T) {
+	s := server(t, nil)
+	w := stuck{httptest.NewRecorder(), make(chan struct{}), make(chan struct{})}
+	r := httptest.NewRequest("GET", "/api/status", nil)
+	r.Header.Set("Authorization", "Bearer "+password)
+	go s.ServeHTTP(w, r)
+	<-w.in
+	done := make(chan error)
+	go func() { done <- s.begin(false) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("a run was blocked")
+	}
+	close(w.out)
+}
+
+func TestStopsAStuckRun(t *testing.T) {
+	s := server(t, func(o *Options) {
+		o.MaxRun = 20 * time.Millisecond
+		o.Run = func(ctx context.Context, _ string) (string, error) { <-ctx.Done(); return "", ctx.Err() }
+	})
+	call(s, "POST", "/api/run", password, "{}")
+	s.wait.Wait()
+	if w := call(s, "GET", "/api/status", password, ""); !strings.Contains(w.Body.String(), "stopped after") || !strings.Contains(w.Body.String(), `"running":false`) {
+		t.Errorf("%s", w.Body)
+	}
+}
+
+func TestManualRunsAreSpacedOut(t *testing.T) {
+	s := server(t, func(o *Options) { o.MinInterval = time.Hour })
+	if w := call(s, "POST", "/api/run", password, "{}"); w.Code != http.StatusAccepted {
+		t.Fatalf("first: %d", w.Code)
+	}
+	s.wait.Wait()
+	if w := call(s, "POST", "/api/run", password, "{}"); w.Code != http.StatusTooManyRequests {
+		t.Errorf("second: %d", w.Code)
+	}
+	if s.begin(false) != nil {
+		t.Error("the schedule was held up")
 	}
 }
 
@@ -185,6 +265,10 @@ func TestRefusesUnsafeOptions(t *testing.T) {
 	for name, change := range map[string]func(*Options){
 		"short password": func(o *Options) { o.Password = "short" },
 		"same origin":    func(o *Options) { o.PublicURL = "https://PENPOT.example.com/backup" },
+		"default port":   func(o *Options) { o.PublicURL = "https://penpot.example.com:443" },
+		"other port":     func(o *Options) { o.PublicURL = "https://penpot.example.com:8443" },
+		"trailing dot":   func(o *Options) { o.PublicURL = "https://penpot.example.com./" },
+		"plain http":     func(o *Options) { o.PublicURL = "http://backup.example.com" },
 		"bad URL":        func(o *Options) { o.PenpotURL = "penpot" },
 	} {
 		o := options()

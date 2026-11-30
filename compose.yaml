@@ -5,7 +5,10 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    tmpfs: [/tmp]
+    tmpfs: ["/tmp:size=64m"]
+    mem_limit: 512m
+    pids_limit: 200
+    stop_grace_period: 60s
     ports:
       - 127.0.0.1:8090:8090
     volumes:
@@ -18,6 +21,9 @@ services:
       PANEL_PASSWORD_FILE: /secrets/panel-password
       GIT_REMOTE: https://github.com/you/designs.git
       GIT_TOKEN_FILE: /secrets/git-token
+      # The address your reverse proxy connects from, so that each visitor has
+      # their own limit on wrong passwords.
+      TRUSTED_PROXIES: ""
       SCHEDULE: "03:00"
 
 volumes:

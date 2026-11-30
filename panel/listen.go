@@ -10,7 +10,7 @@ import (
 
 // Listen serves until ctx ends, then lets the current run and requests finish.
 func (s *Server) Listen(ctx context.Context, addr string) error {
-	httpServer := &http.Server{Addr: addr, Handler: s, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
+	httpServer := &http.Server{Addr: addr, Handler: s, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 32 << 10}
 	failed := make(chan error, 1)
 	go func() { failed <- httpServer.ListenAndServe() }()
 	slog.Info("listening", "address", addr)

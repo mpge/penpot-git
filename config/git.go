@@ -12,12 +12,18 @@ import (
 // Git reads the GIT_ settings.
 func Git(dataDir string) (gitsync.Options, error) {
 	remote := Get("GIT_REMOTE", "")
-	if u, err := url.Parse(remote); err == nil && u.User != nil {
-		if _, has := u.User.Password(); has || u.Scheme == "https" {
-			return gitsync.Options{}, errors.New("GIT_REMOTE must not contain credentials; use GIT_TOKEN_FILE")
+	if strings.Contains(remote, "://") {
+		u, err := url.Parse(remote)
+		if err != nil {
+			return gitsync.Options{}, errors.New("GIT_REMOTE is not a valid address")
+		}
+		if u.User != nil {
+			if _, has := u.User.Password(); has || u.Scheme == "https" {
+				return gitsync.Options{}, errors.New("GIT_REMOTE must not contain credentials; use GIT_TOKEN_FILE")
+			}
 		}
 	}
-	if strings.HasPrefix(remote, "http://") {
+	if strings.HasPrefix(strings.ToLower(remote), "http://") {
 		return gitsync.Options{}, errors.New("GIT_REMOTE must use https or ssh")
 	}
 	return gitsync.Options{

@@ -129,10 +129,10 @@ penpot-git sync "Use the new brand blue"
 <td width="33%" valign="top">
 
 **Safe runs**
-- Nothing is committed if an export fails
+- A failed export keeps the last version
 - Stops if Penpot lists no files
 - Pushes commits left by a failed push
-- One run at a time
+- One run at a time, stopped if it hangs
 
 </td>
 </tr>
