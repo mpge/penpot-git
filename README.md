@@ -12,7 +12,7 @@ You need Penpot 2.12 or newer with access tokens enabled, and a private Git repo
 
 1. In Penpot, create an access token and save it in `secrets/penpot-token`.
 2. Save a Git token that can push in `secrets/git-token`, and a password of at least 16 characters in `secrets/panel-password`.
-3. Edit the addresses in `compose.yaml`.
+3. Let the container's user read them: `sudo chown -R 10001 secrets && sudo chmod -R go= secrets`. Then edit the addresses in `compose.yaml`.
 4. Start it:
 
     ```bash
