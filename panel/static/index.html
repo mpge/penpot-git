@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>{{name}}</title>
+        <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+        <link rel="stylesheet" href="/style.css" />
+    </head>
+    <body>
+        <main>
+            <h1>{{name}}</h1>
+            <form id="sign-in">
+                <label for="password">Panel password</label>
+                <input id="password" type="password" autocomplete="current-password" required />
+                <button type="submit">Unlock</button>
+            </form>
+            <section id="panel" hidden>
+                <div id="state" role="status"></div>
+                <form id="run">
+                    <label id="message-label" for="message">What changed (optional)</label>
+                    <input id="message" type="text" maxlength="200" autocomplete="off" />
+                    <button id="action" type="submit"></button>
+                </form>
+                <h2 id="history-name"></h2>
+                <ul id="items"></ul>
+                <p id="empty" hidden>Nothing here yet.</p>
+            </section>
+            <p id="error" role="alert"></p>
+        </main>
+        <script src="/app.js"></script>
+    </body>
+</html>

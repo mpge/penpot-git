@@ -1,0 +1,24 @@
+services:
+  penpot-git:
+    build: .
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: [/tmp]
+    ports:
+      - 127.0.0.1:8090:8090
+    volumes:
+      - data:/data
+      - ./secrets:/secrets:ro
+    environment:
+      PENPOT_URL: https://penpot.example.com
+      PENPOT_TOKEN_FILE: /secrets/penpot-token
+      PANEL_URL: https://penpot-git.example.com
+      PANEL_PASSWORD_FILE: /secrets/panel-password
+      GIT_REMOTE: https://github.com/you/designs.git
+      GIT_TOKEN_FILE: /secrets/git-token
+      SCHEDULE: "03:00"
+
+volumes:
+  data:

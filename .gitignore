@@ -1,0 +1,5 @@
+/data
+/secrets
+*.penpot
+/penpot-git
+/penpot-git.exe
