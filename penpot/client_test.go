@@ -12,7 +12,7 @@ import (
 	"testing"
 )
 
-const fileID = "35e105d1-de11-80dc-8009-05cdd6f38254"
+const fileID = "cccccccc-0000-0000-0000-000000000003"
 const assetID = "11111111-2222-3333-4444-555555555555"
 
 func fakePenpot(t *testing.T, end string) *httptest.Server {
@@ -27,7 +27,7 @@ func fakePenpot(t *testing.T, end string) *httptest.Server {
 		if in["projectId"] != "p1" {
 			t.Errorf("asked for files of project %q", in["projectId"])
 		}
-		io.WriteString(w, `[{"id":"`+fileID+`","name":"infested","revn":7},{"id":"x","name":"old","deleted-at":"2026-01-01"}]`)
+		io.WriteString(w, `[{"id":"`+fileID+`","name":"Home","revn":7},{"id":"x","name":"old","deleted-at":"2026-01-01"}]`)
 	})
 	mux.HandleFunc("POST /api/rpc/command/export-binfile", func(w http.ResponseWriter, r *http.Request) {
 		var in map[string]any
@@ -58,7 +58,7 @@ func TestFilesSkipsDeleted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := File{ID: fileID, Name: "infested", Project: "Site", Team: "Team A", Revision: 7}
+	want := File{ID: fileID, Name: "Home", Project: "Site", Team: "Team A", Revision: 7}
 	if len(files) != 1 || files[0] != want {
 		t.Fatalf("got %+v", files)
 	}
